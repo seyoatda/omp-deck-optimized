@@ -42,11 +42,13 @@ export function Sidebar() {
 	};
 
 	// Group sessions by cwd, building collapsed workspace sections.
-	// Workspaces with active sessions sort first.
+	// Workspaces with active sessions sort first. Empty workspaces
+	// (from the store's workspace registry) are included so newly
+	// added workspaces appear immediately even without sessions.
 	const workspaceGroups = useMemo(() => {
 		const liveSessions = Object.values(sessionsById);
-		// Gather all unique cwds from live + persisted sessions.
-		const cwds = new Set<string>();
+		// Start from registered workspaces so empty ones show up.
+		const cwds = new Set(workspaces.map((w) => w.cwd).filter((c) => !c.includes("routine-runs/")));
 		for (const s of liveSessions) {
 			if (!s.cwd.includes("routine-runs/")) cwds.add(s.cwd);
 		}
@@ -69,7 +71,7 @@ export function Sidebar() {
 		});
 
 		return groups;
-	}, [sessionsById, sessions, activeId]);
+	}, [workspaces, sessionsById, sessions, activeId]);
 
 	async function handleNew(cwd: string): Promise<void> {
 		try {
@@ -196,23 +198,34 @@ export function Sidebar() {
 									isOpen && "bg-paper-3/30",
 								)}
 							>
-								<button
-									type="button"
-									onClick={() => toggleCollapsed(g.cwd)}
-									className="flex w-full items-center gap-1.5 px-2.5 py-2 text-left hover:bg-paper-3/40 transition-colors rounded-[inherit]"
-								>
-									{isOpen ? (
-										<ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-3" />
-									) : (
-										<ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-3" />
-									)}
-									<span className="flex-1 truncate font-mono text-[15px] font-medium text-ink">
-										{basename}
-									</span>
-									<span className="shrink-0 font-mono text-2xs text-ink-3 tabular-nums">
+								<div className="flex items-center px-2.5">
+									<button
+										type="button"
+										onClick={() => toggleCollapsed(g.cwd)}
+										className="flex flex-1 items-center gap-1.5 py-2 text-left hover:bg-paper-3/40 transition-colors"
+									>
+										{isOpen ? (
+											<ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-3" />
+										) : (
+											<ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-3" />
+										)}
+										<span className="flex-1 truncate font-mono text-[15px] font-medium text-ink">
+											{basename}
+										</span>
+									</button>
+									<span className="shrink-0 font-mono text-2xs text-ink-3 tabular-nums mr-1">
 										{g.live.length}/{g.total}
 									</span>
-								</button>
+									<button
+										type="button"
+										onClick={(e) => { e.stopPropagation(); void handleNew(g.cwd); }}
+										className="shrink-0 mr-1 rounded p-0.5 text-ink-3 hover:text-accent hover:bg-paper-3/50 transition-colors"
+										title={`New session in ${basename}`}
+										aria-label={`New session in ${basename}`}
+									>
+										<Plus className="h-3.5 w-3.5" />
+									</button>
+								</div>
 								{isOpen ? (
 									<div>
 										<div className="px-2.5 pb-0.5 font-mono text-[10px] text-ink-4 truncate" title={g.cwd}>
