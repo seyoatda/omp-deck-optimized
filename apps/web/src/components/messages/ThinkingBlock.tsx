@@ -1,9 +1,9 @@
-import { useState } from "react";
+import React, { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { Markdown } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 
-export function ThinkingBlock({
+export const ThinkingBlock = React.memo(function ThinkingBlock({
 	text,
 	streaming,
 	redacted,
@@ -39,4 +39,4 @@ export function ThinkingBlock({
 			) : null}
 		</div>
 	);
-}
+});

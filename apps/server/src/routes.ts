@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, rmdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { Hono } from "hono";
 import type {
 	CreateSessionRequest,
@@ -16,6 +19,26 @@ import { getUpdateCheck } from "./update-check.ts";
 import type { AgentBridge } from "./bridge/types.ts";
 
 const log = logger("routes");
+
+const OMP_DECK_DATA_DIR = process.env.OMP_DECK_DATA_DIR ?? join(tmpdir(), ".omp-deck");
+const MANUAL_WORKSPACES_FILE = join(OMP_DECK_DATA_DIR, "manual-workspaces.json");
+
+function readManualWorkspaces(): string[] {
+	try {
+		if (!existsSync(MANUAL_WORKSPACES_FILE)) return [];
+		const raw = readFileSync(MANUAL_WORKSPACES_FILE, "utf-8");
+		const parsed = JSON.parse(raw);
+		return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+	} catch {
+		return [];
+	}
+}
+
+function writeManualWorkspaces(workspaces: string[]): void {
+	const dir = OMP_DECK_DATA_DIR;
+	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+	writeFileSync(MANUAL_WORKSPACES_FILE, JSON.stringify(workspaces, null, 2), "utf-8");
+}
 
 import { buildTasksRouter } from "./routes-tasks.ts";
 import { buildSettingsRouter } from "./routes-settings.ts";
@@ -79,8 +102,8 @@ export function buildRouter(
 			counts.set(s.cwd, (counts.get(s.cwd) ?? 0) + 1);
 		}
 
-		// Always include default + extras even if zero sessions.
-		const known = new Set<string>([config.defaultCwd, ...config.extraWorkspaces]);
+		const manualWorkspaces = readManualWorkspaces();
+		const known = new Set<string>([config.defaultCwd, ...config.extraWorkspaces, ...manualWorkspaces]);
 		for (const cwd of counts.keys()) known.add(cwd);
 
 		const workspaces: WorkspaceEntry[] = Array.from(known)
@@ -96,6 +119,42 @@ export function buildRouter(
 			defaultCwd: config.defaultCwd,
 		};
 		return c.json(body);
+	});
+
+	app.post("/workspaces", async (c) => {
+		let body: { cwd?: string } = {};
+		try {
+			body = (await c.req.json()) as { cwd?: string };
+		} catch {
+			return c.json({ error: "invalid json body" }, 400);
+		}
+		const cwd = body.cwd?.trim();
+		if (!cwd) return c.json({ error: "cwd is required" }, 400);
+		if (!existsSync(cwd)) return c.json({ error: `directory does not exist: ${cwd}` }, 400);
+
+		const existing = readManualWorkspaces();
+		if (existing.includes(cwd)) {
+			return c.json({ ok: true, cwd, message: "already added" });
+		}
+		existing.push(cwd);
+		writeManualWorkspaces(existing);
+		log.info(`manual workspace added`, { cwd });
+		return c.json({ ok: true, cwd });
+	});
+
+	app.delete("/workspaces/:cwd", async (c) => {
+		const cwd = decodeURIComponent(c.req.param("cwd"));
+		if (!cwd) return c.json({ error: "cwd path required" }, 400);
+
+		const existing = readManualWorkspaces();
+		const idx = existing.indexOf(cwd);
+		if (idx === -1) {
+			return c.json({ ok: true, message: "not a manual workspace" });
+		}
+		existing.splice(idx, 1);
+		writeManualWorkspaces(existing);
+		log.info(`manual workspace removed`, { cwd });
+		return c.json({ ok: true, cwd });
 	});
 
 	app.get("/sessions", async (c) => {
@@ -177,13 +236,26 @@ export function buildRouter(
 	app.patch("/sessions/:id", async (c) => {
 		const id = c.req.param("id");
 		const handle = bridge.getSession(id);
-		if (!handle) return c.json({ error: "session not found or not active" }, 404);
-		let body: { name?: string; model?: { provider?: unknown; id?: unknown } };
+		let body: { name?: string; model?: { provider?: unknown; id?: unknown }; sessionPath?: string };
 		try {
-			body = (await c.req.json()) as { name?: string; model?: { provider?: unknown; id?: unknown } };
+			body = (await c.req.json()) as { name?: string; model?: { provider?: unknown; id?: unknown }; sessionPath?: string };
 		} catch {
 			return c.json({ error: "invalid json" }, 400);
 		}
+		// Persisted (historical) session rename — open, set name, close.
+		if (!handle && body.sessionPath && typeof body.name === "string") {
+			try {
+				const { SessionManager } = await import("@oh-my-pi/pi-coding-agent");
+				const sm = await SessionManager.open(body.sessionPath);
+				await sm.setSessionName(body.name.trim(), "user");
+				await sm.close();
+				return c.json({ ok: true, sessionId: id });
+			} catch (err) {
+				log.error(`persisted session rename failed`, err);
+				return c.json({ error: String((err as Error).message ?? err) }, 500);
+			}
+		}
+		if (!handle) return c.json({ error: "session not found or not active" }, 404);
 		try {
 			if (typeof body.name === "string") {
 				await handle.setName(body.name.trim());
@@ -224,12 +296,34 @@ export function buildRouter(
 	app.delete("/sessions/:id", async (c) => {
 		const id = c.req.param("id");
 		const handle = bridge.getSession(id);
-		if (!handle) return c.json({ error: "session not found" }, 404);
+		// Live session — dispose through the SDK.
+		if (handle) {
+			try {
+				await handle.dispose();
+				return c.json({ ok: true });
+			} catch (err) {
+				log.error(`dispose failed`, err);
+				return c.json({ error: String(err) }, 500);
+			}
+		}
+		// Persisted (historical) session — delete the session directory on disk.
+		const sessionPath = c.req.query("path");
+		if (!sessionPath) return c.json({ error: "session not found and no path provided" }, 404);
 		try {
-			await handle.dispose();
+			// The .jsonl file sits next to an optional child-session directory of
+			// the same stem. Remove both the file and the sibling directory.
+			const parentDir = dirname(sessionPath);
+			const stem = sessionPath.replace(/\.jsonl$/, "");
+			rmSync(sessionPath, { force: true });
+			if (existsSync(stem)) rmSync(stem, { recursive: true, force: true });
+			// Best-effort: prune empty ancestor session dirs.
+			try {
+				if (readdirSync(parentDir).length === 0) rmdirSync(parentDir);
+			} catch { /* leave empty dirs — not critical */ }
+			log.info(`deleted persisted session ${id} at ${sessionPath}`);
 			return c.json({ ok: true });
 		} catch (err) {
-			log.error(`dispose failed`, err);
+			log.error(`persisted session delete failed`, err);
 			return c.json({ error: String(err) }, 500);
 		}
 	});

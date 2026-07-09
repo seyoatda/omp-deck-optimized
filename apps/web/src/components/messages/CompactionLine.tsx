@@ -1,9 +1,9 @@
-import { useState } from "react";
+import React, { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import type { CompactionMsg } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-export function CompactionLine({ msg }: { msg: CompactionMsg }) {
+export const CompactionLine = React.memo(function CompactionLine({ msg }: { msg: CompactionMsg }) {
 	const [open, setOpen] = useState(false);
 	return (
 		<div className="border-l-2 border-warn">
@@ -25,4 +25,4 @@ export function CompactionLine({ msg }: { msg: CompactionMsg }) {
 			) : null}
 		</div>
 	);
-}
+});

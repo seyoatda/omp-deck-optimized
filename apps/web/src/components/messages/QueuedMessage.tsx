@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import React, { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Check, Pencil, X } from "lucide-react";
 
 import type { QueuedPrompt } from "@/lib/types";
@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
  * a `queue_state` frame and the reducer replaces the queue wholesale —
  * no optimistic update needed.
  */
-export function QueuedMessage({ msg }: { msg: QueuedPrompt }) {
+export const QueuedMessage = React.memo(function QueuedMessage({ msg }: { msg: QueuedPrompt }) {
 	const cancelQueued = useStore((s) => s.cancelQueued);
 	const editQueued = useStore((s) => s.editQueued);
 
@@ -173,7 +173,7 @@ export function QueuedMessage({ msg }: { msg: QueuedPrompt }) {
 			)}
 		</div>
 	);
-}
+});
 
 function autoresize(ta: HTMLTextAreaElement): void {
 	ta.style.height = "auto";

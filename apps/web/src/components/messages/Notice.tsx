@@ -1,3 +1,4 @@
+import React from "react";
 import type { NoticeMsg } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -7,7 +8,7 @@ const TONE: Record<NoticeMsg["level"], string> = {
 	error: "border-danger text-danger",
 };
 
-export function Notice({ msg }: { msg: NoticeMsg }) {
+export const Notice = React.memo(function Notice({ msg }: { msg: NoticeMsg }) {
 	const tone = TONE[msg.level] ?? TONE.info;
 	return (
 		<div className={cn("border-l-2 pl-3 py-1 text-[13px]", tone)}>
@@ -19,4 +20,4 @@ export function Notice({ msg }: { msg: NoticeMsg }) {
 			<span className="text-ink-2">{msg.message}</span>
 		</div>
 	);
-}
+});

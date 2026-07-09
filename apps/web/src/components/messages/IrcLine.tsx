@@ -1,7 +1,8 @@
+import React from "react";
 import type { IrcMsg } from "@/lib/types";
 import { Markdown } from "@/lib/markdown";
 
-export function IrcLine({ msg }: { msg: IrcMsg }) {
+export const IrcLine = React.memo(function IrcLine({ msg }: { msg: IrcMsg }) {
 	return (
 		<div className="border-l-2 border-line-strong pl-2 py-1">
 			<div className="font-mono text-2xs uppercase tracking-meta text-ink-3">
@@ -11,4 +12,4 @@ export function IrcLine({ msg }: { msg: IrcMsg }) {
 			<Markdown className="mt-1 text-[13px]">{msg.content}</Markdown>
 		</div>
 	);
-}
+});

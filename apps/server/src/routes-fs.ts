@@ -23,6 +23,26 @@ const log = logger("fs-complete");
 export function buildFsRouter(): Hono {
 	const app = new Hono();
 
+	/** List only directories at an absolute path (for folder picker). */
+	app.get("/fs/directories", async (c) => {
+		const dir = c.req.query("path")?.trim();
+		if (!dir || !path.isAbsolute(dir)) {
+			return c.json({ error: "path query param must be an absolute path" }, 400);
+		}
+		if (!isCwdAllowed(dir)) {
+			return c.json({ error: "path is not under an allowed root" }, 403);
+		}
+		try {
+			const entries = readdirSync(dir, { withFileTypes: true });
+			const dirs = entries
+				.filter((d) => d.isDirectory() && !d.name.startsWith("."))
+				.map((d) => ({ name: d.name, path: path.join(dir, d.name) }));
+			return c.json({ path: dir, parent: path.dirname(dir), directories: dirs });
+		} catch (err) {
+			return c.json({ error: String((err as Error).message) }, 404);
+		}
+	});
+
 	app.get("/fs/complete", async (c) => {
 		const cwd = c.req.query("cwd")?.trim();
 		const q = c.req.query("q") ?? "";
@@ -236,16 +256,16 @@ function score(entries: InventoryEntry[], rawQ: string, limit: number): Inventor
 // ─── Sandboxing ────────────────────────────────────────────────────────────
 
 function isCwdAllowed(cwd: string): boolean {
-	// Only allow cwds under the user's home directory. The deck is loopback-
-	// only, but a buggy client shouldn't be able to probe `C:\Windows\System32`.
 	const home = process.env.HOME ?? process.env.USERPROFILE ?? "";
 	if (!home) return false;
 	try {
 		const resolved = path.resolve(cwd);
 		const homeResolved = path.resolve(home);
 		const rel = path.relative(homeResolved, resolved);
-		if (rel.startsWith("..") || path.isAbsolute(rel)) return false;
-		// Reject if cwd doesn't actually exist on disk — fail closed.
+		if (rel.startsWith("..") || path.isAbsolute(rel)) {
+			const homeRel = path.relative(resolved, homeResolved);
+			if (homeRel.startsWith("..") || path.isAbsolute(homeRel)) return false;
+		}
 		return existsSync(resolved) && statSync(resolved).isDirectory();
 	} catch {
 		return false;

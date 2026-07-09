@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
 
 import type {
+	AgentSessionEventJson,
 	ExtUiDialogResponse,
 	ListSessionsResponse,
 	ListWorkspacesResponse,
@@ -71,6 +72,10 @@ interface StoreState {
 	workspaces: WorkspaceEntry[];
 	defaultCwd: string;
 	sessions: SessionSummary[];
+	/** Track session IDs currently being created/resumed (loading). */
+	pendingSessions: Set<string>;
+	/** Human-readable label for what's being loaded (shown in sidebar). */
+	pendingLabel: string | null;
 
 	activeId?: string;
 	sessionsById: Record<string, SessionUi>;
@@ -158,8 +163,10 @@ interface StoreState {
 	connect(): void;
 	disconnect(): void;
 	refreshWorkspaces(): Promise<void>;
+	addWorkspace(cwd: string): Promise<void>;
+	removeWorkspace(cwd: string): Promise<void>;
 	refreshSessions(cwd?: string): Promise<void>;
-	createSession(opts: { cwd: string; resumeFromPath?: string }): Promise<string>;
+	createSession(opts: { cwd: string; resumeFromPath?: string }): Promise<void>;
 	selectSession(id: string): void;
 	sendPrompt(text: string, images?: import("@omp-deck/protocol").ImageAttachment[]): void;
 	abort(): void;
@@ -172,8 +179,8 @@ interface StoreState {
 	cancelQueued(queuedId: string): void;
 	/** Edit a queued prompt's text (and optionally images) in place. */
 	editQueued(queuedId: string, text: string, images?: import("@omp-deck/protocol").ImageAttachment[]): void;
-	disposeSession(id: string): Promise<void>;
-	renameSession(id: string, name: string): Promise<void>;
+	disposeSession(id: string, sessionPath?: string): Promise<void>;
+	renameSession(id: string, name: string, sessionPath?: string): Promise<void>;
 	toggleAllToolCards(): void;
 	setToolCardOpen(id: string, open: boolean): void;
 	setPendingDraft(draft: { text: string } | undefined): void;
@@ -212,6 +219,8 @@ export const useStore = create<StoreState>()(
 		workspaces: [],
 		defaultCwd: "",
 		sessions: [],
+		pendingSessions: new Set<string>(),
+		pendingLabel: null,
 		sessionsById: {},
 		subscribed: new Set<string>(),
 		toolView: { allCollapsed: false, perCard: {} },
@@ -230,6 +239,11 @@ export const useStore = create<StoreState>()(
 		async bootstrap() {
 			get().connect();
 			await Promise.all([get().refreshWorkspaces(), get().refreshSessions()]);
+			// Re-subscribe to sessions saved from last session (survive page reloads)
+			readSubscribedFromStorage().forEach((id) => {
+				get().ws?.send({ type: "subscribe", sessionId: id });
+				get().subscribed.add(id);
+			});
 		},
 
 		connect() {
@@ -255,6 +269,24 @@ export const useStore = create<StoreState>()(
 			}
 		},
 
+		async addWorkspace(cwd: string) {
+			try {
+				await api.addWorkspace(cwd);
+				await get().refreshWorkspaces();
+			} catch (err) {
+				console.warn("addWorkspace failed", err);
+			}
+		},
+
+		async removeWorkspace(cwd: string) {
+			try {
+				await api.removeWorkspace(cwd);
+				await get().refreshWorkspaces();
+			} catch (err) {
+				console.warn("removeWorkspace failed", err);
+			}
+		},
+
 		async refreshSessions(cwd?: string) {
 			try {
 				const resp: ListSessionsResponse = await api.listSessions(cwd);
@@ -265,18 +297,30 @@ export const useStore = create<StoreState>()(
 		},
 
 		async createSession(opts) {
-			const created = await api.createSession({
-				cwd: opts.cwd,
-				...(opts.resumeFromPath ? { resumeFromPath: opts.resumeFromPath } : {}),
-			});
-			// Subscribe immediately; reducer will hydrate from the `subscribed` snapshot.
-			get().ws?.send({ type: "subscribe", sessionId: created.sessionId });
-			get().subscribed.add(created.sessionId);
-			set({ activeId: created.sessionId });
-			// Background-refresh sidebar to reflect the new entry.
-			void get().refreshSessions();
-			void get().refreshWorkspaces();
-			return created.sessionId;
+			const placeholderId = `pending-${Date.now()}`;
+			const label = opts.resumeFromPath
+				? `Resuming session…`
+				: `Creating session in ${opts.cwd.split("/").pop() ?? opts.cwd}…`;
+			set({ pendingSessions: new Set([...get().pendingSessions, placeholderId]), pendingLabel: label });
+			try {
+				const created = await api.createSession({
+					cwd: opts.cwd,
+					...(opts.resumeFromPath ? { resumeFromPath: opts.resumeFromPath } : {}),
+				});
+				get().ws?.send({ type: "subscribe", sessionId: created.sessionId });
+				get().subscribed.add(created.sessionId);
+				saveSubscribedToStorage(get().subscribed);
+				set({ activeId: created.sessionId, pendingLabel: null });
+				void get().refreshSessions();
+				void get().refreshWorkspaces();
+				set({ pendingSessions: new Set([...get().pendingSessions].filter((id) => id !== placeholderId)) });
+			} catch (err) {
+				set({
+					pendingSessions: new Set([...get().pendingSessions].filter((id) => id !== placeholderId)),
+					pendingLabel: null,
+				});
+				throw err;
+			}
 		},
 
 		selectSession(id: string) {
@@ -284,6 +328,7 @@ export const useStore = create<StoreState>()(
 			if (!get().subscribed.has(id)) {
 				get().ws?.send({ type: "subscribe", sessionId: id });
 				get().subscribed.add(id);
+				saveSubscribedToStorage(get().subscribed);
 			}
 		},
 
@@ -323,29 +368,31 @@ export const useStore = create<StoreState>()(
 			get().ws?.send(frame);
 		},
 
-		async disposeSession(id: string) {
+		async disposeSession(id: string, sessionPath?: string) {
 			try {
-				await api.disposeSession(id);
+				await api.disposeSession(id, sessionPath);
 			} catch (err) {
 				console.warn("dispose failed", err);
 			}
 			set((s) => {
 				const next = { ...s.sessionsById };
 				delete next[id];
+				const sessions = s.sessions.filter((r) => r.id !== id);
 				return {
 					sessionsById: next,
+					sessions,
 					activeId: s.activeId === id ? undefined : s.activeId,
 				};
 			});
 		},
 
-		async renameSession(id, name) {
+		async renameSession(id, name, sessionPath?: string) {
 			// Re-throw on failure so the caller (ChatHeader) can keep the input
 			// open + surface the error. Silently swallowing makes Windows-EPERM
 			// failures from the SDK's atomic-rename journal save look like the
 			// UI is broken when it's actually the FS rejecting the rename
 			// because the journal file is held open by the live session.
-			await api.renameSession(id, name);
+			await api.renameSession(id, name, sessionPath);
 			set((s) => {
 				const existing = s.sessionsById[id];
 				const next = existing
@@ -473,6 +520,40 @@ export const useStore = create<StoreState>()(
 	})),
 );
 
+/**
+ * Batched session-event accumulator so streaming token floods (one
+ * session_event per LLM token) only trigger a single `applyEvent` +
+ * store update per animation frame.  Each frame we drain the accumulated
+ * events for every session, run the reducer once per session, and set
+ * the resulting sessionsById atomically.
+ *
+ * State frames that must be delivered without batching (hello, subscribe,
+ * plan lifecycle, session_disposed, error, dialogs, heartbeat,
+ * notifications, *_changed) go straight through — they're infrequent.
+ */
+const _batch = new Map<string, AgentSessionEventJson[]>();
+let _rafId: number | null = null;
+
+function _flushBatch(
+	set: (partial: Partial<StoreState> | ((s: StoreState) => Partial<StoreState>)) => void,
+	get: () => StoreState,
+): void {
+	_rafId = null;
+	set((s) => {
+		let next = s.sessionsById;
+		for (const [sid, events] of _batch) {
+			let cur = next[sid];
+			if (!cur) continue;
+			for (const event of events) {
+				cur = applyEvent(cur, event);
+			}
+			next = { ...next, [sid]: cur };
+		}
+		_batch.clear();
+		return { sessionsById: next };
+	});
+}
+
 function handleFrame(
 	frame: ServerFrame,
 	set: (partial: Partial<StoreState> | ((s: StoreState) => Partial<StoreState>)) => void,
@@ -501,12 +582,16 @@ function handleFrame(
 			return;
 
 		case "session_event": {
-			set((s) => {
-				const prev = s.sessionsById[frame.sessionId];
-				if (!prev) return {};
-				const next = applyEvent(prev, frame.event);
-				return { sessionsById: { ...s.sessionsById, [frame.sessionId]: next } };
-			});
+			// FIFO: append to session's queue instead of overwriting.
+			const q = _batch.get(frame.sessionId);
+			if (q) {
+				q.push(frame.event);
+			} else {
+				_batch.set(frame.sessionId, [frame.event]);
+			}
+			if (_rafId === null) {
+				_rafId = requestAnimationFrame(() => _flushBatch(set, get));
+			}
 			return;
 		}
 
@@ -661,6 +746,26 @@ function handleFrame(
 		case "pong":
 		default:
 			return;
+	}
+}
+
+const STORAGE_KEY = "omp-deck:subscribed-sessions";
+
+function readSubscribedFromStorage(): string[] {
+	try {
+		const raw = localStorage.getItem(STORAGE_KEY);
+		if (!raw) return [];
+		return JSON.parse(raw) as string[];
+	} catch {
+		return [];
+	}
+}
+
+function saveSubscribedToStorage(ids: Set<string>): void {
+	try {
+		localStorage.setItem(STORAGE_KEY, JSON.stringify([...ids]));
+	} catch {
+		/* quota exceeded, ignore */
 	}
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Check, Pencil, X } from "lucide-react";
 
 import { useStore } from "@/lib/store";
@@ -27,7 +27,7 @@ import { cn } from "@/lib/utils";
  * is the canonical clearing signal. The bridge replays any still-pending
  * proposal on a fresh subscribe, so a stale optimistic clear self-heals.
  */
-export function PlanApproval({ session }: { session: SessionUi }) {
+export const PlanApproval = React.memo(function PlanApproval({ session }: { session: SessionUi }) {
 	const approval = session.pendingPlanApproval;
 	const respond = useStore((s) => s.respondToPlanApproval);
 
@@ -175,4 +175,4 @@ export function PlanApproval({ session }: { session: SessionUi }) {
 			</div>
 		</section>
 	);
-}
+});

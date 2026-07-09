@@ -1,4 +1,6 @@
+import { useMemo } from "react";
 import { selectActiveSession, useStore } from "@/lib/store";
+import type { ChatMessage, UserMsg } from "@/lib/types";
 import { TodoPanel } from "./todos/TodoPanel";
 import { CostStrip } from "./chrome/CostStrip";
 import { ModeBanner } from "./chrome/ModeBanner";
@@ -33,6 +35,7 @@ export function Inspector() {
 			<ModeBanner mode={session.mode} goal={session.goal ?? undefined} />
 			<CostStrip usage={session.usage} turns={session.turnCount} />
 			<TodoPanel phases={session.todoPhases} />
+			<PromptOutline messages={session.messages} />
 		</div>
 	);
 }
@@ -66,4 +69,41 @@ function KV({ k, v, title }: { k: string; v: string; title?: string }) {
 function short(id: string): string {
 	if (id.length <= 12) return id;
 	return `${id.slice(0, 6)}…${id.slice(-4)}`;
+}
+
+export function PromptOutline({ messages }: { messages: ChatMessage[] }) {
+	const { userMsgs } = useMemo(() => {
+		const list = messages.filter((m): m is UserMsg => m.role === "user" && !m.synthetic);
+		return { userMsgs: list };
+	}, [messages]);
+	function scrollTo(id: string): void {
+		const el = document.getElementById(`msg-${id}`);
+		if (!el) return;
+		el.scrollIntoView({ behavior: "smooth", block: "start" });
+	}
+
+	return (
+		<Section title={`Prompts · ${userMsgs.length}`}>
+			<ol className="space-y-0.5">
+				{userMsgs.map((m, i) => (
+					<li key={m.id}>
+						<button
+							type="button"
+							onClick={() => scrollTo(m.id)}
+							className="block w-full rounded px-1.5 py-1 text-left font-mono text-2xs text-ink-2 hover:bg-paper-3 transition-colors truncate"
+							title={m.text}
+						>
+							<span className="text-ink-4 mr-1">{i + 1}.</span>
+							{truncate(m.text, 60)}
+						</button>
+					</li>
+				))}
+			</ol>
+		</Section>
+	);
+}
+
+function truncate(s: string, max: number): string {
+	if (s.length <= max) return s;
+	return `${s.slice(0, max - 1)}…`;
 }

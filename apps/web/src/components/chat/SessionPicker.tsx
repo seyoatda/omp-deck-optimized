@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, Clock, ClipboardList, MessagesSquare, Plus } from "lucide-react";
+import { ArrowRight, Clock, ClipboardList, Loader2, MessagesSquare, Plus } from "lucide-react";
 import type { SessionSummary } from "@omp-deck/protocol";
 
 import { selectActiveSession, useStore } from "@/lib/store";
 import { cn, shortPath } from "@/lib/utils";
-
+import { FolderPickerDialog } from "@/components/FolderPickerDialog";
 /**
  * Rendered as the chat main pane when there is no active session selected.
  * Replaces the previous "Pick a session from the sidebar" dead-end with a
@@ -20,10 +20,13 @@ export function SessionPicker() {
 	const createSession = useStore((s) => s.createSession);
 	const selectSession = useStore((s) => s.selectSession);
 	const refreshSessions = useStore((s) => s.refreshSessions);
+	const pending = useStore((s) => s.pendingSessions);
 
 	const [selectedCwd, setSelectedCwd] = useState<string>("");
-	const [busy, setBusy] = useState(false);
+	const [pickerOpen, setPickerOpen] = useState(false);
 	const cwdInUse = selectedCwd || defaultCwd;
+
+	const addWorkspace = useStore((s) => s.addWorkspace);
 
 	const recent = useMemo(() => {
 		const live = Object.values(sessionsById);
@@ -36,26 +39,20 @@ export function SessionPicker() {
 	}, [sessions, sessionsById]);
 
 	async function startFresh(): Promise<void> {
-		setBusy(true);
 		try {
 			await createSession({ cwd: cwdInUse });
 		} catch (err) {
 			console.error(err);
 			alert(`Failed to create session: ${String(err)}`);
-		} finally {
-			setBusy(false);
 		}
 	}
 
 	async function resume(s: SessionSummary): Promise<void> {
-		setBusy(true);
 		try {
 			await createSession({ cwd: cwdInUse, resumeFromPath: s.path });
 		} catch (err) {
 			console.error(err);
 			alert(`Failed to resume: ${String(err)}`);
-		} finally {
-			setBusy(false);
 		}
 	}
 
@@ -95,14 +92,39 @@ export function SessionPicker() {
 					<div className="mt-2 truncate font-mono text-2xs text-ink-3" title={cwdInUse}>
 						{shortPath(cwdInUse, 80)}
 					</div>
+
+					<button
+						type="button"
+						onClick={() => setPickerOpen(true)}
+						className="mt-2 text-2xs text-ink-3 hover:text-accent"
+					>
+						+ Add workspace
+					</button>
+					<FolderPickerDialog
+						open={pickerOpen}
+						onClose={() => setPickerOpen(false)}
+						onSelect={async (path) => {
+							setPickerOpen(false);
+							await addWorkspace(path);
+						}}
+					/>
+
 					<button
 						type="button"
 						onClick={() => void startFresh()}
-						disabled={busy}
 						className="btn-primary mt-3 h-9 w-full text-sm"
 					>
-						<Plus className="h-4 w-4" />
-						New session
+						{pending.size > 0 ? (
+							<>
+								<Loader2 className="h-4 w-4 animate-spin" />
+								Loading…
+							</>
+						) : (
+							<>
+								<Plus className="h-4 w-4" />
+								New session
+							</>
+						)}
 					</button>
 				</div>
 
@@ -145,7 +167,6 @@ export function SessionPicker() {
 									<button
 										type="button"
 										onClick={() => void resume(s)}
-										disabled={busy}
 										className={cn(
 											"group flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm",
 											"hover:bg-paper-3/60 disabled:opacity-60",

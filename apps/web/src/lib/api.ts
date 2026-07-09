@@ -35,6 +35,15 @@ export const api = {
 	listWorkspaces(): Promise<ListWorkspacesResponse> {
 		return request<ListWorkspacesResponse>("/workspaces");
 	},
+	addWorkspace(cwd: string): Promise<{ ok: boolean; cwd: string; message?: string }> {
+		return request("/workspaces", {
+			method: "POST",
+			body: JSON.stringify({ cwd }),
+		});
+	},
+	removeWorkspace(cwd: string): Promise<{ ok: boolean; cwd: string }> {
+		return request(`/workspaces/${encodeURIComponent(cwd)}`, { method: "DELETE" });
+	},
 	listSessions(cwd?: string): Promise<ListSessionsResponse> {
 		const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
 		return request<ListSessionsResponse>(`/sessions${q}`);
@@ -48,10 +57,10 @@ export const api = {
 	abortSession(id: string): Promise<{ ok: true }> {
 		return request(`/sessions/${encodeURIComponent(id)}/abort`, { method: "POST" });
 	},
-	renameSession(id: string, name: string): Promise<{ ok: true; sessionId: string }> {
+	renameSession(id: string, name: string, sessionPath?: string): Promise<{ ok: true; sessionId: string }> {
 		return request(`/sessions/${encodeURIComponent(id)}`, {
 			method: "PATCH",
-			body: JSON.stringify({ name }),
+			body: JSON.stringify({ name, ...(sessionPath ? { sessionPath } : {}) }),
 		});
 	},
 	listModels(sessionId?: string): Promise<ListModelsResponse> {
@@ -73,8 +82,9 @@ export const api = {
 		}
 		return request(`/sessions/${encodeURIComponent(id)}/compact`, init);
 	},
-	disposeSession(id: string): Promise<{ ok: true }> {
-		return request(`/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+	disposeSession(id: string, sessionPath?: string): Promise<{ ok: true }> {
+		const q = sessionPath ? `?path=${encodeURIComponent(sessionPath)}` : "";
+		return request(`/sessions/${encodeURIComponent(id)}${q}`, { method: "DELETE" });
 	},
 	listSlashCommands(cwd?: string): Promise<ListSlashCommandsResponse> {
 		const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
@@ -83,5 +93,9 @@ export const api = {
 	completeFilePath(cwd: string, q: string, limit = 20): Promise<ListFilePathsResponse> {
 		const params = new URLSearchParams({ cwd, q, limit: String(limit) });
 		return request<ListFilePathsResponse>(`/fs/complete?${params.toString()}`);
+	},
+	listDirectories(dir: string): Promise<{ path: string; parent: string; directories: { name: string; path: string }[] }> {
+		const params = new URLSearchParams({ path: dir });
+		return request(`/fs/directories?${params.toString()}`);
 	},
 };

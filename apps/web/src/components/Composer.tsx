@@ -8,9 +8,10 @@ import {
 	type DragEvent,
 	type KeyboardEvent,
 } from "react";
-import type { FilePathMatch, SlashCommand } from "@omp-deck/protocol";
+import type { FilePathMatch, SkillSummary, SlashCommand } from "@omp-deck/protocol";
 
 import { api } from "@/lib/api";
+import { skillsApi } from "@/lib/skills-api";
 import { FilePathPicker } from "@/components/composer/FilePathPicker";
 import { SlashCommandPicker } from "@/components/composer/SlashCommandPicker";
 import { Paperclip, ArrowUp, Square, X } from "lucide-react";
@@ -53,6 +54,13 @@ export function Composer() {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const imagesRef = useRef<PendingImage[]>([]);
 	imagesRef.current = images;
+
+	// Skills: active pills + picker state
+	const [activeSkills, setActiveSkills] = useState<SkillSummary[]>([]);
+	const [skillPickerOpen, setSkillPickerOpen] = useState(false);
+	const [skillList, setSkillList] = useState<SkillSummary[]>([]);
+	const [skillQuery, setSkillQuery] = useState("");
+	const [skillIdx, setSkillIdx] = useState(0);
 
 	// ─── Slash commands ─────────────────────────────────────────────────────
 	//
@@ -99,6 +107,25 @@ export function Composer() {
 		};
 	}, [sessionCwd]);
 
+	// Preload skills for the skill picker
+	useEffect(() => {
+		let cancelled = false;
+		void (async () => {
+			try {
+				const resp = await skillsApi.list(sessionCwd);
+				if (!cancelled) setSkillList(resp.skills ?? []);
+			} catch { /* ignore */ }
+		})();
+		return () => { cancelled = true; };
+	}, [sessionCwd]);
+
+	const launchSkillPicker = useCallback(() => {
+		setSkillPickerOpen(true);
+		setSkillIdx(0);
+		setSkillQuery("");
+		setDraft("");
+	}, []);
+
 	// Derived state — the textarea draft tells us whether the picker is active.
 	// Active means the draft starts with "/" and the user hasn't yet typed a
 	// space (which would mean they're typing arguments to an already-chosen
@@ -116,6 +143,12 @@ export function Composer() {
 	// them, which is fine — they're UI shortcuts, not agent prompts.
 	const virtualSlashCommands = useMemo<SlashCommand[]>(
 		() => [
+			{
+				name: "skill",
+				scope: "deck",
+				description: "Invoke a skill — select from available skills to inject into the prompt",
+				argumentHint: "<skill-name>",
+			},
 			{
 				name: "plan",
 				scope: "deck",
@@ -280,10 +313,10 @@ export function Composer() {
 
 	const pickSlashCommand = useCallback(
 		(cmd: SlashCommand): void => {
-			// Virtual commands fire on pick and clear the draft — they take no
-			// args today, and the user has already telegraphed intent by
-			// clicking. Falling through to the draft-fill path would force
-			// them to also press Enter for no reason.
+			if (cmd.name === "skill") {
+				launchSkillPicker();
+				return;
+			}
 			if (dispatchVirtualCommand(cmd.name, "")) {
 				setDraft("");
 				const ta = taRef.current;
@@ -350,7 +383,7 @@ export function Composer() {
 
 	const addImageFile = useCallback(
 		async (file: File): Promise<void> => {
-			if (!file || !file.type.startsWith("image/")) return;
+			if (!file || !file.type.startsWith("image/")) { console.debug("addImageFile: skip", file?.type); return; }
 			if (file.size > MAX_IMAGE_BYTES) {
 				console.warn(`image too large: ${file.size} bytes`);
 				return;
@@ -362,7 +395,7 @@ export function Composer() {
 			const preview = `data:${mimeType};base64,${data}`;
 
 			const newImage: PendingImage = {
-				id: crypto.randomUUID(),
+				id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
 				type: "image",
 				data,
 				mimeType,
@@ -378,6 +411,7 @@ export function Composer() {
 
 	const ingestFiles = useCallback(
 		async (files: FileList | File[]): Promise<void> => {
+			console.debug("ingestFiles:", Array.from(files).map(f => ({type:f.type,size:f.size,name:f.name})));
 			for (const f of Array.from(files)) {
 				if (f.type.startsWith("image/")) await addImageFile(f);
 			}
@@ -390,10 +424,15 @@ export function Composer() {
 		const hasContent = text.trim().length > 0 || images.length > 0;
 		if (!hasContent || disabled) return;
 
+		// Build skill prefix from active skill pills
+		const skillPrefix = activeSkills.length > 0
+			? activeSkills.map((s) => `/skill:${s.name}\n`).join("") + "\n"
+			: "";
+		const fullText = skillPrefix + text;
+
 		// Intercept client-side virtual slash commands before the WS send.
-		// Shape: `/<name>[ <args>]`. Anything else falls through to sendPrompt.
-		if (text.startsWith("/") && images.length === 0) {
-			const trimmed = text.trim();
+		if (fullText.startsWith("/") && images.length === 0) {
+			const trimmed = fullText.trim();
 			const spaceAt = trimmed.indexOf(" ");
 			const name = (spaceAt < 0 ? trimmed.slice(1) : trimmed.slice(1, spaceAt)).toLowerCase();
 			const args = spaceAt < 0 ? "" : trimmed.slice(spaceAt + 1);
@@ -405,13 +444,14 @@ export function Composer() {
 			}
 		}
 		const payload: ImageAttachment[] = images.map(({ id: _id, preview: _p, ...rest }) => rest);
-		sendPrompt(text, payload.length > 0 ? payload : undefined);
+		sendPrompt(fullText, payload.length > 0 ? payload : undefined);
 		// Record the prompt for ArrowUp recall. The hook collapses consecutive
 		// duplicates and ignores recall-then-send-unmodified, so we don't have
 		// to track that here.
-		if (text.length > 0) history.push(text);
+		if (fullText.length > 0) history.push(fullText);
 		setDraft("");
 		setImages([]);
+		setActiveSkills([]);
 		imagesRef.current = [];
 		const ta = taRef.current;
 		if (ta) ta.style.height = "auto";
@@ -548,19 +588,39 @@ export function Composer() {
 		}
 	}
 
-	async function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>): Promise<void> {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	async function handlePaste(e: ClipboardEvent<any>): Promise<void> {
 		const items = e.clipboardData?.items;
 		if (!items) return;
+
+		const itemInfo = Array.from(items).map(i => ({ kind: i.kind, type: i.type }));
+		console.debug("handlePaste:", itemInfo);
 		const files: File[] = [];
+
+		// Pass 1: DataTransfer items
 		for (const it of items) {
-			if (it.kind === "file") {
+			if (it.type.startsWith("image/")) {
 				const f = it.getAsFile();
-				if (f && f.type.startsWith("image/")) files.push(f);
+				if (f) { files.push(f); continue; }
+				// image as data URL string (browser copy)
+				const blob = await new Promise<Blob | null>((resolve) => {
+					it.getAsString((str) => {
+						const commaAt = str.startsWith("data:image/") ? str.indexOf(",") : -1;
+						if (commaAt < 0) { resolve(null); return; }
+						const b64 = str.slice(commaAt + 1);
+						const mime = str.slice(5, commaAt).split(";")[0] ?? "image/png";
+						try { resolve(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: mime })); }
+						catch { resolve(null); }
+					});
+				});
+				if (blob) files.push(new File([blob], `clipboard.${blob.type.split("/")[1] ?? "png"}`, { type: blob.type }));
 			}
 		}
-		if (files.length === 0) return; // let the textarea handle plain text paste
+
+		// Pass 2: async Clipboard API fallback
+		if (files.length === 0) return;
 		e.preventDefault();
-		await ingestFiles(files);
+		void ingestFiles(files);
 	}
 
 	async function handleDrop(e: DragEvent<HTMLDivElement>): Promise<void> {
@@ -588,6 +648,11 @@ export function Composer() {
 			}}
 			onDragLeave={() => setDragOver(false)}
 			onDrop={(e) => void handleDrop(e)}
+			onPaste={(e) => {
+				// Catch paste events that land on the outer div (not the textarea)
+				if (e.target instanceof HTMLTextAreaElement) return;
+				void handlePaste(e);
+			}}
 		>
 			<div className="mx-auto max-w-[760px]">
 				{images.length > 0 ? (
@@ -601,6 +666,98 @@ export function Composer() {
 								onRemove={() => removeImage(img.id)}
 							/>
 						))}
+					</div>
+				) : null}
+
+				{/* Active skill pills + skill picker */}
+				{activeSkills.length > 0 ? (
+					<div className="mb-2 flex flex-wrap items-center gap-1.5">
+						{activeSkills.map((s) => (
+							<span
+								key={s.name}
+								className="inline-flex items-center gap-1 rounded-md border border-accent/30 bg-accent-soft/20 px-2 py-0.5 font-mono text-xs text-accent"
+							>
+								{s.name}
+								<button
+									type="button"
+									onClick={() => setActiveSkills((prev) => prev.filter((x) => x.name !== s.name))}
+									className="ml-0.5 rounded-sm p-px text-ink-3 hover:text-ink"
+								>
+									<X className="h-3 w-3" />
+								</button>
+							</span>
+						))}
+					</div>
+				) : null}
+
+				{/* Skill picker dropdown */}
+				{skillPickerOpen ? (
+					<div className="relative">
+						<div className="absolute bottom-full left-0 z-20 mb-1 w-full max-w-[360px] rounded-lg border border-line bg-paper shadow-lg">
+							<div className="border-b border-line px-3 py-1.5">
+								<input
+									type="text"
+									value={skillQuery}
+									onChange={(e) => { setSkillQuery(e.target.value); setSkillIdx(0); }}
+									onKeyDown={(e) => {
+										if (e.key === "Escape") { setSkillPickerOpen(false); return; }
+										if (e.key === "Enter") {
+											e.preventDefault();
+											const filtered = skillList.filter((s) => s.name.toLowerCase().includes(skillQuery.toLowerCase()));
+											const selected = filtered[skillIdx];
+											if (selected) {
+												setActiveSkills((prev) => [...prev, selected]);
+												setSkillPickerOpen(false);
+											}
+											return;
+										}
+										if (e.key === "ArrowDown") { e.preventDefault(); setSkillIdx((i) => Math.min(i + 1, skillList.filter((s) => s.name.toLowerCase().includes(skillQuery.toLowerCase())).length - 1)); }
+										if (e.key === "ArrowUp") { e.preventDefault(); setSkillIdx((i) => Math.max(i - 1, 0)); }
+									}}
+									placeholder="Filter skills…"
+									className="field h-7 w-full px-2 font-mono text-xs"
+									autoFocus
+								/>
+							</div>
+							<div className="max-h-[240px] overflow-y-auto px-1 py-1">
+								{(() => {
+									const filtered = skillList.filter((s) => s.name.toLowerCase().includes(skillQuery.toLowerCase()));
+									if (filtered.length === 0) {
+										return <div className="px-2 py-2 font-mono text-2xs text-ink-3">No skills found</div>;
+									}
+									return filtered.map((s, i) => (
+										<button
+											key={s.name}
+											type="button"
+											onClick={() => {
+												setActiveSkills((prev) => [...prev, s]);
+												setSkillPickerOpen(false);
+											}}
+											className={cn(
+												"flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[13px] hover:bg-paper-3/60",
+												i === skillIdx && "bg-paper-3/60",
+											)}
+										>
+											<span className="font-mono text-xs text-ink">{s.name}</span>
+											{s.frontmatter.description ? (
+												<span className="ml-auto truncate font-mono text-2xs text-ink-3">
+													{s.frontmatter.description}
+												</span>
+											) : null}
+										</button>
+									));
+								})()}
+							</div>
+							<div className="border-t border-line px-3 py-1.5">
+								<button
+									type="button"
+									onClick={() => setSkillPickerOpen(false)}
+									className="font-mono text-2xs text-ink-3 hover:text-accent"
+								>
+									Cancel
+								</button>
+							</div>
+						</div>
 					</div>
 				) : null}
 

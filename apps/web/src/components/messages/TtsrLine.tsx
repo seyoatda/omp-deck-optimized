@@ -1,6 +1,7 @@
+import React from "react";
 import type { TtsrMsg } from "@/lib/types";
 
-export function TtsrLine({ msg }: { msg: TtsrMsg }) {
+export const TtsrLine = React.memo(function TtsrLine({ msg }: { msg: TtsrMsg }) {
 	return (
 		<div className="border-l-2 border-thinking pl-2 py-1">
 			<div className="font-mono text-2xs uppercase tracking-meta text-thinking">
@@ -16,4 +17,4 @@ export function TtsrLine({ msg }: { msg: TtsrMsg }) {
 			</ul>
 		</div>
 	);
-}
+});
