@@ -837,10 +837,17 @@ function PermissionCard({
 						(routine failures, long-running steps, agent task completions).
 					</>
 				) : permission === "denied" ? (
-					<>
-						The browser is blocking notifications for this site. Re-enable from the site
-						settings — usually the lock icon next to the address bar — then reload.
-					</>
+					<div className="space-y-2">
+						<p>
+							The browser is blocking notifications for this site. To re-enable:
+						</p>
+						<ol className="list-decimal space-y-1 pl-4">
+							<li>Click the <span className="font-medium text-ink">lock/tune icon</span> left of the address bar</li>
+							<li>Find <span className="font-medium text-ink">Notifications</span> in the site settings dropdown</li>
+							<li>Change from <span className="text-danger">Block</span> to <span className="text-success">Allow</span></li>
+							<li>Reload this page</li>
+						</ol>
+					</div>
 				) : (
 					<>This browser doesn't expose the Notifications API.</>
 				)}
@@ -855,7 +862,6 @@ function PermissionCard({
 		</div>
 	);
 }
-
 function AudioCard({
 	audioEnabled,
 	onToggle,

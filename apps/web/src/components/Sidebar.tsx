@@ -181,7 +181,7 @@ export function Sidebar() {
 				</button>
 			</div>
 
-			<div className="flex-1 overflow-y-auto px-1 pb-3 space-y-0.5">
+			<div className="flex-1 overflow-y-auto px-1 pb-3 space-y-0.5 hide-scrollbar">
 				{workspaceGroups.length === 0 ? (
 					<div className="px-3 py-6 text-center font-mono text-2xs text-ink-3">
 						No sessions yet.
@@ -194,15 +194,22 @@ export function Sidebar() {
 							<div
 								key={g.cwd}
 								className={cn(
-									"rounded border border-line/50 mb-0.5",
-									isOpen && "bg-paper-3/30",
+									"rounded border border-line/40 mb-1",
+									isOpen && "border-line/50",
 								)}
 							>
-								<div className="flex items-center px-2.5">
+								<div
+									className={cn(
+										"flex items-center px-2.5",
+										isOpen
+											? "bg-paper-3 border-b border-line-strong rounded-t-[inherit]"
+											: "bg-paper-3/40 rounded-[inherit]",
+									)}
+								>
 									<button
 										type="button"
 										onClick={() => toggleCollapsed(g.cwd)}
-										className="flex flex-1 items-center gap-1.5 py-2 text-left hover:bg-paper-3/40 transition-colors"
+										className="flex flex-1 items-center gap-1.5 py-2 text-left transition-colors"
 									>
 										{isOpen ? (
 											<ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-3" />
@@ -421,7 +428,7 @@ function SessionRow({
 				onContextMenu={handleContextMenu}
 				className={cn(
 					"group block w-full rounded-md px-2 py-1.5 text-left text-[13px] transition-colors",
-					active ? "bg-paper-3 text-ink" : "text-ink-2 hover:bg-paper-3/60",
+					active ? "bg-paper-3/60 text-ink" : "text-ink-2 hover:bg-paper-3/30",
 				)}
 			>
 				<div className="flex items-center gap-1.5">

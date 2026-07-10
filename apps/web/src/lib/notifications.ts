@@ -63,6 +63,19 @@ export function useNotificationPermission(): {
 		return localStorage.getItem(BANNER_DISMISSED_KEY) === "1";
 	});
 
+	// Re-read permission when the tab regains focus — the user may have
+	// changed the browser site setting in another tab (or via the lock icon)
+	// without reloading the page.
+	useEffect(() => {
+		function onVisible(): void {
+			if (document.visibilityState === "visible") {
+				setPermission(readPermission());
+			}
+		}
+		document.addEventListener("visibilitychange", onVisible);
+		return () => document.removeEventListener("visibilitychange", onVisible);
+	}, []);
+
 	async function requestPermission(): Promise<void> {
 		if (permission !== "default") return;
 		try {

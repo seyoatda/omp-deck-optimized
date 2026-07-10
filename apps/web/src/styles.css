@@ -381,3 +381,7 @@
 .routine-canvas .react-flow__controls-button:hover svg {
 	fill: rgb(var(--ink));
 }
+
+/* ─── Scrollbar hiding utility ───────────────────────────────────────── */
+.hide-scrollbar::-webkit-scrollbar { display: none; }
+.hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
